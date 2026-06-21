@@ -200,6 +200,9 @@ def open_page(frame):
     else:
         track.configure(text="Add this product to the Tracklist")
     set_status("What do you want to do with this product? ")
+    if SETTINGS["THEME"] == "dark": 
+        dark_mode(root)
+
 def track_untrack(result, btn): 
     if result in tracklist: 
         tracklist.remove(result)
@@ -266,8 +269,9 @@ def show_results(found, protected=None, callback=None):
             callback(callback_frame, result)
             leave(frame)
         done = done + 1
-        log("Displayed %s out of %s (%s) results..." % (done, len(found), (done / len(found)) * 100))
     root.after(440, update_trim)
+    if SETTINGS["THEME"] == "dark": 
+        dark_mode(root)
 def update_trim(evt=None): 
     """Adjusts trimming based on widget size. """
     f = tk_font.Font(family="Calibri", size=16)
@@ -298,7 +302,6 @@ def trim(string: str = "String to trim", chars: int = 13):
 img_cache = []
 def preview_render(preview: str, target: Label): 
     """Downloads a JPEG preview onto RAM and shows it in the label. """
-    log("Queued for download: \"%s\"..." % (preview))
     for possible_img in img_cache: 
         if possible_img[-1] == preview: # We already have it! 
             log("Preview was cached.")
@@ -347,7 +350,7 @@ def show_widgets():
     global text_statusLabel
     global status_bar
     global status_label
-    search = ttk.Entry(top, width=100)
+    search = Entry(top, width=100)
     search.grid(row=0, column=0, sticky="ew")
     search_text = StringVar(root, value="Search")
     goSearch = ttk.Button(top, textvariable=search_text, command=search_products)
@@ -426,6 +429,8 @@ def open_tracklist():
     else: 
         show_results(tracklist, cont, choose_times)
         set_status("Contents of my Tracklist")
+    if SETTINGS["THEME"] == "dark": 
+        dark_mode(root)
 def track_all(button): 
     if tracklist == current: # Everything being tracked. 
         for item in tracklist: 
@@ -439,15 +444,17 @@ def choose_times(frame, result):
     Label(frame, text="Choose verification interval for this product: ", anchor="w").pack(fill=X)
     frm = Frame(frame)
     frm.pack(fill=X)
-    result["interval"] = IntVar(root, value=800)
     Label(frm, text="Interval in seconds to wait between price checks: ").grid(row=0, column=0)
     state = NORMAL
     if result in current: 
         state = DISABLED # Running, so no modification allowed. 
-    ttk.Spinbox(frm, state=state, from_=20, to=1000000, increment=5, textvariable=result["interval"]).grid(row=0, column=1) # Safe value: 20 seconds. Otherwise, it would be too much work for the computer to launch a browser every 20 seconds. 
+    spin = ttk.Spinbox(frm, state=state, from_=20, to=1000000, increment=5) # Safe value: 20 seconds. Otherwise, it would be too much work for the computer to launch a browser every 20 seconds. 
+    spin.grid(row=0, column=1)
+    result["interval"] = spin
     b = ttk.Button(frame, text="Start tracking for this item")
     b.configure(command=lambda: start_track(b, result))
     b.pack(anchor="w")
+    b.result = result
     if result in current: 
         b.configure(text="Stop tracking")
     else: 
@@ -457,20 +464,120 @@ def start_track(btn, result):
     if result in current: 
         current.remove(result)
         btn.configure(text="This item is no longer tracked. Track it again")
+        try: 
+            btn.result["interval"].configure(state=NORMAL)
+        except: 
+            pass
     else: 
         current.append(result)
         btn.configure(text="Currently tracked. Stop tracking")
-    open_tracklist()
+        try: 
+            btn.result["interval"].configure(state=DISABLED)
+        except: 
+            pass
+def load_all_settings(): 
+    global SETTINGS
+    global THEME
+    load_settings()
+    if SETTINGS == {}: # Could not load. 
+        frame = Frame(root, bg="#555555")
+        Label(frame, text="Choose a style", fg="#ffffff", bg="#555555", font=("Calibri", 24)).pack()
+        Label(frame, text="Your choices will be saved and will only change appearance. \nYou can change these settings later. ", fg="#ffffff", bg="#555555").pack()
+        frame.pack(expand=True, fill=BOTH)
+        buttons = Frame(frame, bg="#555555")
+        choice = StringVar(root, value="ttk")
+        ttk.Button(buttons, text="I prefer this style", command=lambda: (choice.set("ttk"), root.quit())).pack(pady=24)
+        ctk.CTkButton(buttons, text="I prefer this style", command=lambda: (choice.set("ctk"), root.quit())).pack(pady=24)
+        buttons.pack(fill=X)
+        root.mainloop()
+        choice = choice.get()
+        style = choice
+        if choice != "ttk": 
+            ctk2tk()
+        frame.destroy()
+        frame = Frame(root, bg="#555555")
+        Label(frame, text="Choose a theme", fg="#ffffff", bg="#555555", font=("Calibri", 24)).pack()
+        Label(frame, text="Your choices will be saved and will only change theme color. \nYou can change these settings later. ", fg="#ffffff", bg="#555555").pack()
+        frame.pack(expand=True, fill=BOTH)
+        buttons = Frame(frame, bg="#555555")
+        choice = StringVar(root, value="ttk")
+        ttk.Button(buttons, text="Light theme", command=lambda: (choice.set("light"), root.quit())).pack(pady=24)
+        ttk.Button(buttons, text="Dark theme", command=lambda: (choice.set("dark"), root.quit())).pack(pady=24)
+        buttons.pack(fill=X)
+        root.mainloop()
+        THEME = choice.get()
+        frame.destroy()
+        if style == "ctk": 
+            frame = Frame(root, bg="#555555")
+            Label(frame, text="Choose a theme color", fg="#ffffff", bg="#555555", font=("Calibri", 24)).pack()
+            Label(frame, text="Your choices will be saved and will only change theme color. \nYou can change these settings later. ", fg="#ffffff", bg="#555555").pack()
+            frame.pack(expand=True, fill=BOTH)
+            buttons = Frame(frame, bg="#555555")
+            choice = StringVar(root, value="ttk")
+            ctk.set_default_color_theme("blue")
+            ttk.Button(buttons, text="Blue theme color", command=lambda: (choice.set("blue"), root.quit())).pack(pady=24)
+            ctk.set_default_color_theme("dark-blue")
+            ttk.Button(buttons, text="Dark blue theme color", command=lambda: (choice.set("dark-blue"), root.quit())).pack(pady=24)
+            ctk.set_default_color_theme("green")
+            ttk.Button(buttons, text="Green theme color", command=lambda: (choice.set("green"), root.quit())).pack(pady=24)
+            buttons.pack(fill=X)
+            root.mainloop()
+            THEME_COLOR = choice.get()
+            frame.destroy()
+        SETTINGS["THEME"] = THEME
+        try: 
+            SETTINGS["theme_color"] = THEME_COLOR
+        except: 
+            pass
+        SETTINGS["style"] = style
+    if SETTINGS["style"] == "ctk" and SETTINGS["THEME"] == "dark": 
+        ctk.set_appearance_mode("dark") 
+def dark_mode(what): 
+    """Makes the entire window in dark mode. """
+    for elem in what.winfo_children(): 
+        if SETTINGS["style"] == "ctk": 
+            try: 
+                elem.configure(fg_color="#444444", bg_color="#444444")
+            except: 
+                pass
+            try: 
+                elem.configure(text_color="#ffffff")
+            except: 
+                pass
+        # Even in ctk mode, there are still non ctk frames. 
+        try: 
+            elem.configure(bg="#222222")
+        except: 
+            pass
+        try: 
+            elem.configure(fg="#ffffff")
+        except: 
+            pass
+
+        dark_mode(elem)
+    if SETTINGS["style"] == "ctk": 
+        ctk.set_default_color_theme(SETTINGS["theme_color"])
+def ctk2tk():
+    """Wrapper to replace ttk functions to ctk ones, so ttk.Button == ctk.CTkButton"""
+    global Label
+    global Entry
+    ttk.Button = ctk.CTkButton
+    Entry = ctk.CTkEntry
+    ttk.Combobox = ctk.CTkComboBox
 current = []
 root = Tk()
 root.title("PriceScraper GUI")
 root.minsize(600, 400)
 top = Frame(root)
-top.pack(fill=X)
 center = Frame(root)
-center.pack(expand=True, fill=BOTH)
 bottom = Frame(root)
+load_all_settings()
+top.pack(fill=X)
+center.pack(expand=True, fill=BOTH)
 bottom.pack(fill=X)
+if THEME == "dark": 
+    dark_mode(root)
 show_widgets()
-load_settings()
+if THEME == "dark": 
+    dark_mode(root)
 root.mainloop()
