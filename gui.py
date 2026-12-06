@@ -1,13 +1,13 @@
 """
-Here's the GUI version of "main.py". 
-It lets you search directly on Amazon to avoid having to get the right product URL. 
+A GUI wrapper around `main.py`
 """
-import glob
-from statistics import variance
 from tkinter import *
 from tkinter import ttk # Updated widgets. 
-from flask.cli import F
-from playwright.sync_api import sync_playwright  # Manipulate the browser to search on Amazon for the user. 
+
+from playwright.sync_api import sync_playwright as _sync_playwright
+from playwright_stealth import Stealth
+sync_playwright = lambda: Stealth().use_sync(_sync_playwright()) # "playwright-stealth" is used without changing anything else. 
+
 from bs4 import BeautifulSoup
 import threading
 import re # To detect JavaScript URLs
@@ -20,18 +20,22 @@ import PIL.Image, PIL.ImageTk # To show previews (default format in Amazon is JP
 import tkinter.font as tk_font # Adjust title trimming when window resizes. 
 import marshal
 import os
+import main
 
-BASE_URL = "https://www.amazon.es/"
-SEARCH_URL = BASE_URL + "s?k=" # This is the Amazon search URL. 
+BASE_URL = "https://www.amazon.com/"
+SEARCH_URL = BASE_URL + "s?k=" # This is the search URL. 
 HEADLESS = False # Set this to "False" to see the browser, if it is in "True", then the browser window won't be visible. 
 SETTINGS = {}
 CACHE_DIR = "%s/PriceScraper_GUI" % (os.environ.get("temp", "C:/Users/defautuser0/AppData/Local/Temp"))
 SETTINGS_FILE = CACHE_DIR + "/PriceScraper_settings.mrshl"
-os.makedirs(CACHE_DIR, exist_ok=True) # Don't worry if it already exists. 
+os.makedirs(CACHE_DIR, exist_ok=True) # Don't crash if it already exists. 
 
 def log(text: str = ""): 
     """Changes the status bar to the given message. """
-    status_bar.set(text)
+    try: 
+        status_bar.set(text)
+    except: 
+        print("[LOG]: %s" % (text))
     root.update()
 def load_settings(): 
     global SETTINGS
@@ -39,13 +43,13 @@ def load_settings():
         with open(SETTINGS_FILE, "rb") as settings: 
             SETTINGS = marshal.load(settings)
     except (Exception, BaseException) as error: 
-        log("There was an error loading settings: %s" % (error))
+        log("Unable to load settings: %s" % (error))
 def save_settings():
     try: 
         with open(SETTINGS_FILE, "wb") as settings: 
             marshal.dump(SETTINGS, settings)
     except (Exception, BaseException) as error: 
-        log("Unable to save settings: " % (error))
+        log("Unable to save settings: %s " % (error))
 
 def search_products(): 
     """Finds products on Amazon by using Playwright. """
@@ -56,7 +60,8 @@ def search_products():
     goSearch.configure(state=DISABLED, text="Please wait...")
     search.configure(state=DISABLED)
     root.update()
-    clean = text.replace(" ", "+") # Browser should complete this. 
+    clean = text.replace("+", "%2B") # For some reason the browser does not do it for us. 
+    clean = clean.replace(" ", "+") # Browser should handle this. 
     searchThread = threading.Thread(target=search_amazon, args=(clean, ), daemon=True) # The last arguments avoids us having to manage the thread. 
     searchThread.start()
 def loader_text(newText: str): 
@@ -76,8 +81,12 @@ def search_amazon(text, *args, **kwargs):
             loader_text("Opening tab...")
             set_status("Opening tab...")
             tab = browser.new_page()
+            loader_text("Browing home page...")
+            set_status("Navigating to \"%s\" before searching..." % (BASE_URL))
+            tab.goto(BASE_URL, wait_until="domcontentloaded", timeout=40000)
+            tab.wait_for_timeout(2000) # Wait 2 seconds to let the page load and set cookies, etc. 
             loader_text("Searching...")
-            set_status("This may take a few seconds...")
+            set_status("This will take a few seconds...")
             log("Loading URL...")
             tab.goto(url, wait_until="domcontentloaded", timeout=40000)
             log("Waiting for search results...")
@@ -128,7 +137,7 @@ def search_amazon(text, *args, **kwargs):
             done = done + 1
             log("Parsed %s out of %s (%s) results..." % (done, len(items), (done / len(items)) * 100))
     except (Exception, BaseException, KeyboardInterrupt) as error: 
-        root.after(0, lambda: show_error(error))
+        root.after(0, lambda err=error: show_error(err))
     else: 
         log("Displaying results...")
         root.after(0, lambda: show_results(found))
@@ -180,6 +189,8 @@ def leave(frame, orig=None):
             pass
         leave(elem, (color, text_color)) # The children might not have ".original_color". 
     root.after(0, root.update) # If we were ever called from a thread. 
+def scroll_to_top(): 
+    scroll_canvas.yview_moveto(0)
 def open_page(frame): 
     result = frame.result
     for elem in container.winfo_children(): 
@@ -187,12 +198,12 @@ def open_page(frame):
     set_status("Please wait...")
     contain = Frame(container)
     contain.pack(expand=True, fill=BOTH)
-    Label(contain, text="Track this product", font=("Segoe UI", 16), anchor="w").pack(fill=X)
+    Label(contain, text=result["title"], font=("Segoe UI", 16, "italic"), anchor="w").pack(fill=X)
     buttons = Frame(contain)
     buttons.pack(fill=X)
     ttk.Button(buttons, text="< Back to search results", command=lambda: show_results(last_results)).pack(side="left")
     track = ttk.Button(buttons, text="Add this product to the tracklist")
-    track.configure(command=lambda r=result: track_untrack(r, track))
+    track.configure(command=lambda r=result: (track_untrack(r, track), open_page(frame)))
     track.pack(side="left")
     ttk.Button(buttons, text="Show my Tracklist", command=open_tracklist).pack(side="left")
     if result in tracklist: 
@@ -200,9 +211,13 @@ def open_page(frame):
     else:
         track.configure(text="Add this product to the Tracklist")
     set_status("What do you want to do with this product? ")
+    img_label = Label(contain)
+    img_label.pack(pady=5)
+    pthread = threading.Thread(target=preview_render, args=(result["image"], img_label, False, False), daemon=True)
+    pthread.start()
     if SETTINGS["THEME"] == "dark": 
         dark_mode(root)
-
+    scroll_to_top()
 def track_untrack(result, btn): 
     if result in tracklist: 
         tracklist.remove(result)
@@ -247,8 +262,12 @@ def show_results(found, protected=None, callback=None):
         title_label = Label(text, text=title, font=("Calibri", 16), bg=color, fg=text_color, anchor="w")
         title_label.pack(fill=X)
         title_label.full_title = full_title
-        if not str(result["price"]).lower().startswith("not"):
-            price_label = Label(text, text="$" + str(result["price"]), bg=color, fg=text_color, anchor="w", font=("Segoe UI", 11)) # ("Segoe UI", 9) is the default Windows font size. 
+        if not str(result["price"]).lower().startswith("not"): # Starts with "not" -> Probably "Not available", if it doesn't then it's the price. 
+            if "$" in str(result["price"]) or "€" in str(result["price"]) or "EUR" in str(result["price"]): 
+                price_text = str(result["price"]) # Keep as is
+            else:
+                price_text = "$" + str(result["price"]) # Assume price is in dollars. 
+            price_label = Label(text, text=price_text, bg=color, fg=text_color, anchor="w", font=("Segoe UI", 11)) # ("Segoe UI", 9) is the default Windows font size. 
             price_label.pack(fill=X)
         else:
             price_label = Label(text, text="Price: " + str(result["price"]), bg=color, fg="#ff0000", anchor="w", font=("Segoe UI", 11)) # ("Segoe UI", 9) is the default Windows font size. 
@@ -300,13 +319,13 @@ def trim(string: str = "String to trim", chars: int = 13):
         return string # It fits, so no need to trim! 
     return string[0:chars-3] + "..." # -3 because len("...") is 3. 
 img_cache = []
-def preview_render(preview: str, target: Label): 
+def preview_render(preview: str, target: Label, resize: bool = True, use_cache: bool = True): 
     """Downloads a JPEG preview onto RAM and shows it in the label. """
-    for possible_img in img_cache: 
-        if possible_img[-1] == preview: # We already have it! 
-            log("Preview was cached.")
-            root.after(0, lambda: set_image(possible_img[0], target, preview))
-            return
+    if use_cache:
+        for possible_img in img_cache: 
+            if possible_img[-1] == preview: # We already have it! 
+                root.after(0, lambda: set_image(possible_img[0], target, preview))
+                return
     # Because we're here, the image isn't cached. 
     try : 
         req = requests.get(preview, timeout=10) # No more than 10 seconds per preview. 
@@ -314,14 +333,15 @@ def preview_render(preview: str, target: Label):
             img = req.content
             img = io.BytesIO(img)
             img = PIL.Image.open(img)
-            img.thumbnail((100, 100), PIL.Image.Resampling.LANCZOS)
+            if resize:
+                img.thumbnail((100, 100), PIL.Image.Resampling.LANCZOS)
             tk_img = PIL.ImageTk.PhotoImage(master=root, image=img)
             root.after(0, lambda: set_image(tk_img, target, preview))
         else: 
-            log("Preview download failed, status code: %s. " % (req.status_code))
-            raise Exception("The preview file was not found: %s. " % (req.status_code))
+            log("Preview download failed, status code: %s" % (req.status_code))
+            raise Exception("The preview file was not found: %s" % (req.status_code))
     except (BaseException, Exception, KeyboardInterrupt) as error: 
-        print("Could not fetch preview. %s" % (error))
+        print("Could not fetch preview: %s" % (error))
 def set_image(image, target, url=None): 
     img_cache.append([image, url]) # The image and where we found it. 
     try: 
@@ -335,6 +355,11 @@ def update_tracklist():
     if elems == 1: 
         add = ""
     tracklist_counter.set("%s element%s in the Tracklist" % (elems, add))
+def _search_key(evt):
+    if search["state"] == "disabled": # Don't search if currently searching
+        return
+    if evt.keysym == "Return":
+        search_products()
 def show_widgets(): 
     """Adds widgets to the empty window. """
     global search
@@ -350,8 +375,9 @@ def show_widgets():
     global text_statusLabel
     global status_bar
     global status_label
-    search = Entry(top, width=100)
+    search = ttk.Entry(top, width=100)
     search.grid(row=0, column=0, sticky="ew")
+    search.bind("<KeyPress>", _search_key)
     search_text = StringVar(root, value="Search")
     goSearch = ttk.Button(top, textvariable=search_text, command=search_products)
     goSearch.grid(row=0, column=1, sticky="e")
@@ -411,7 +437,7 @@ def open_tracklist():
     ttk.Button(buttons, text="Logged prices >").pack(side="left")
     te = ttk.Button(buttons, text="Track everything")
     te.pack(side="left")
-    if tracklist == current: # Everything being tracked. 
+    if tracklist == current: # Everything is tracked. 
         te.configure(text="Stop tracking everything")
     elif len(current) >= 1 and len(current) < len(tracklist): 
         # Calculate percentage of tracked items as an integer. Guard against division by zero.
@@ -425,12 +451,13 @@ def open_tracklist():
     te.configure(command=lambda: track_all(te))
     cont.pack(fill=X)
     if tracklist == []: # Empty!
-        set_status("Your Tracklist is empty! \n Find for a product, click on it, \n add it to the Tracklist and come back here. ")
+        set_status("Your Tracklist is empty. \n Search products, click on them, \n add them to the Tracklist and come back here. ")
     else: 
         show_results(tracklist, cont, choose_times)
         set_status("Contents of my Tracklist")
     if SETTINGS["THEME"] == "dark": 
         dark_mode(root)
+    scroll_to_top()
 def track_all(button): 
     if tracklist == current: # Everything being tracked. 
         for item in tracklist: 
@@ -444,22 +471,36 @@ def choose_times(frame, result):
     Label(frame, text="Choose verification interval for this product: ", anchor="w").pack(fill=X)
     frm = Frame(frame)
     frm.pack(fill=X)
-    Label(frm, text="Interval in seconds to wait between price checks: ").grid(row=0, column=0)
+    Label(frm, text="Interval in hours to wait between price checks: ").grid(row=0, column=0)
     state = NORMAL
     if result in current: 
-        state = DISABLED # Running, so no modification allowed. 
-    spin = ttk.Spinbox(frm, state=state, from_=20, to=1000000, increment=5) # Safe value: 20 seconds. Otherwise, it would be too much work for the computer to launch a browser every 20 seconds. 
+        state = DISABLED # Running, so no changes allowed. 
+    check_interval = IntVar(root)
+    if result.get("interval", None) != None:
+        check_interval.set(result["interval"])
+    else:
+        check_interval.set(6) # Check twice per day. That should be enough. 
+    spin = ttk.Spinbox(frm, state=state, textvariable=check_interval, from_=1, to=72, increment=1)
     spin.grid(row=0, column=1)
-    result["interval"] = spin
+    result["interval"] = check_interval.get()
     b = ttk.Button(frame, text="Start tracking for this item")
-    b.configure(command=lambda: start_track(b, result))
+    b.configure(command=lambda: (_update_interval(result, check_interval), start_track(b, result), open_tracklist()))
+    check_interval.trace_add("write", lambda *args, res=result, ci=check_interval: _update_interval(res, ci))
     b.pack(anchor="w")
     b.result = result
     if result in current: 
         b.configure(text="Stop tracking")
     else: 
         b.configure(text="Start tracking")
-
+def _update_interval(result, check_interval, value: str = "interval"):
+    try:
+        if check_interval.get() < 1:
+            check_interval.set(1) # Minimum interval is 1 hour. 
+        if result[value] != check_interval.get(): # Only update if what the user wrote is different than the previously wrote value. 
+            result[value] = check_interval.get()
+            print("Successfully updated interval for \"%s\" to %s" % (result["title"], result["interval"]))
+    except:
+        pass # Probably cleared the spinbox. 
 def start_track(btn, result): 
     if result in current: 
         current.remove(result)
@@ -530,6 +571,7 @@ def load_all_settings():
         except: 
             pass
         SETTINGS["style"] = style
+        save_settings()
     if SETTINGS["style"] == "ctk" and SETTINGS["THEME"] == "dark": 
         ctk.set_appearance_mode("dark") 
 def dark_mode(what): 
@@ -558,7 +600,7 @@ def dark_mode(what):
     if SETTINGS["style"] == "ctk": 
         ctk.set_default_color_theme(SETTINGS["theme_color"])
 def ctk2tk():
-    """Wrapper to replace ttk functions to ctk ones, so ttk.Button == ctk.CTkButton"""
+    """Wrapper to replace ttk functions to ctk ones, so ttk.Button is ctk.CTkButton"""
     global Label
     global Entry
     ttk.Button = ctk.CTkButton
@@ -575,9 +617,9 @@ load_all_settings()
 top.pack(fill=X)
 center.pack(expand=True, fill=BOTH)
 bottom.pack(fill=X)
-if THEME == "dark": 
+if SETTINGS.get("THEME") == "dark": 
     dark_mode(root)
 show_widgets()
-if THEME == "dark": 
+if SETTINGS.get("THEME") == "dark": 
     dark_mode(root)
 root.mainloop()

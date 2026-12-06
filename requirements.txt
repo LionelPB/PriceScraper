@@ -1,6 +1,7 @@
 requests
 beautifulsoup4
 playwright
+playwright-stealth
 plyer
 agentmail
 pillow

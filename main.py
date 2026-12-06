@@ -18,13 +18,15 @@ logs = []
 AMAZON_URL = ""
 EMAIL = "vinepe9152@hotkev.com"
 AMAZON_OFFSCREEN = "a-offscreen" # ONLY FOR AMAZON: It is unlikely that this will work on other sites. 
-HEADLESS = True # If there's a ReCAPTCHA, set this to False so you see the browser and solve it. If there are no ReCAPTCHAs, 
+HEADLESS = True # If there's a CAPTCHA, set this to False so you see the browser and solve it. If there are no ReCAPTCHAs, 
 # you can set it to True to avoid opening a browser window. 
 MAX_PRICE = 0.0
 INTERVAL = 800 # Seconds to wait between each check. 
 PRICE_CLASS = "a-price" # For non-Amazon web sites, extends compatibility by allowing to get prices from different elements. 
+SUBTITLE_CLASS = "s-line-clamp-3"
+DESCRIPTION_CLASSES_SEARCHRESULT = "a-row a-size-base a-color-secondary" # * Only for search results *: The <div>'s classes. Contains a <span> with the description inside
+DESCRIPTION_CLASSES_PRODUCTPAGE = "a-size-base a-color-secondary" # * Only for the product page * the classes change
 AGENTMAIL_APIKEY = "" # API key for AgentMail. Let it blank to load from environment variables. 
-
 
 with open("message_template.html", "r", encoding="utf-8") as template: 
     BODY_TEMPLATE = template.read()
@@ -108,10 +110,10 @@ def get_prices(): # To make "gui.py" easier.
                                 headers={
                                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36", # This is an user agent for Chrome on Windows. 
                                     "Connection": "close",  # This ensures the connection closes to avoid making the script crash. 
-                                    }) # This line sends the request. 
+                                    }) 
                 if req.status_code != 200: 
-                    raise Exception("Web page fetch failed: %d. " % (req.status_code))
-                # Do not need an "else" block, if there's a non 200 status code, the exception will be raised, and this code will never be able to run. 
+                    raise Exception("Web page fetch failed: %d" % (req.status_code))
+                # Do not need an "else" block, if there's a non-200 status code, the exception will be raised, and this code will never run. 
                 content = req.content # Here's the HTML of the web page. 
             except (Exception, BaseException, KeyboardInterrupt) as error: 
                 log("Unable to fetch new price: %s" % (error))
