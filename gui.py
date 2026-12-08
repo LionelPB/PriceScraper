@@ -3,31 +3,35 @@ A GUI wrapper around `main.py`
 """
 from tkinter import *
 from tkinter import ttk # Updated widgets. 
+from tkinter import TclError
+from tkinter import messagebox
+from tkinter import scrolledtext
 
-from playwright.sync_api import sync_playwright as _sync_playwright
-from playwright_stealth import Stealth
-sync_playwright = lambda: Stealth().use_sync(_sync_playwright()) # "playwright-stealth" is used without changing anything else. 
+from gui_components.wizard import open_wizard
 
-from bs4 import BeautifulSoup
 import threading
-import re # To detect JavaScript URLs
-from urllib.parse import urljoin # To correctly join URLs. 
+import queue
 import customtkinter as ctk
 
 import io # To store previews in RAM
 import requests # To get previews 
 import PIL.Image, PIL.ImageTk # To show previews (default format in Amazon is JPEG). 
+import sys
 import tkinter.font as tk_font # Adjust title trimming when window resizes. 
 import marshal
 import os
 import main
 
-BASE_URL = "https://www.amazon.com/"
-SEARCH_URL = BASE_URL + "s?k=" # This is the search URL. 
-HEADLESS = False # Set this to "False" to see the browser, if it is in "True", then the browser window won't be visible. 
+HEADLESS = main.HEADLESS
+BASE_URL = main.BASE_URL
+search_events = queue.Queue()
 SETTINGS = {}
+STAR = "★"
+HALFSTAR = "⯪"
+EMPTYSTAR = "☆"
 CACHE_DIR = "%s/PriceScraper_GUI" % (os.environ.get("temp", "C:/Users/defautuser0/AppData/Local/Temp"))
 SETTINGS_FILE = CACHE_DIR + "/PriceScraper_settings.mrshl"
+search_cancel_event = None
 os.makedirs(CACHE_DIR, exist_ok=True) # Don't crash if it already exists. 
 
 def log(text: str = ""): 
@@ -52,99 +56,80 @@ def save_settings():
         log("Unable to save settings: %s " % (error))
 
 def search_products(): 
-    """Finds products on Amazon by using Playwright. """
+    """Starts an Amazon search in a background thread."""
     global searchThread
+    global search_cancel_event
+
+    if search_cancel_event != None:
+        search_cancel_event.set()
+        set_status("Cancelling...")
+        search_text.set("Cancelling...")
+        goSearch.configure(state=DISABLED)
+        return # Don't search
+
     text = search.get().lower().strip()
     if len(text) == 0: # Nothing to do
         return
-    goSearch.configure(state=DISABLED, text="Please wait...")
+
+    search_cancel_event = threading.Event()
+    goSearch.configure(state=NORMAL)
     search.configure(state=DISABLED)
+    search_text.set("Cancel")
     root.update()
-    clean = text.replace("+", "%2B") # For some reason the browser does not do it for us. 
-    clean = clean.replace(" ", "+") # Browser should handle this. 
-    searchThread = threading.Thread(target=search_amazon, args=(clean, ), daemon=True) # The last arguments avoids us having to manage the thread. 
+    searchThread = threading.Thread(
+        target=_search_amazon, 
+        args=(text, search_cancel_event, ), 
+        daemon=True
+    )
     searchThread.start()
 def loader_text(newText: str): 
     search_text.set(newText)
-def search_amazon(text, *args, **kwargs): 
-    """Headlessy opens a browser, and searches Amazon. """
-    loader_text("Starting browser...")
-    set_status("Preparing to search...")
-    url = SEARCH_URL + text
-    found = [] # What we got back. 
-
-    try: 
-        log("Launching browser...")
-        with sync_playwright() as p: 
-            browser = p.chromium.launch(headless=HEADLESS, channel="chrome")
-            log("Opening new tab...")
-            loader_text("Opening tab...")
-            set_status("Opening tab...")
-            tab = browser.new_page()
-            loader_text("Browing home page...")
-            set_status("Navigating to \"%s\" before searching..." % (BASE_URL))
-            tab.goto(BASE_URL, wait_until="domcontentloaded", timeout=40000)
-            tab.wait_for_timeout(2000) # Wait 2 seconds to let the page load and set cookies, etc. 
-            loader_text("Searching...")
-            set_status("This will take a few seconds...")
-            log("Loading URL...")
-            tab.goto(url, wait_until="domcontentloaded", timeout=40000)
-            log("Waiting for search results...")
-            try: 
-                tab.wait_for_selector("div[data-component-type='s-search-result']", timeout=5000)
-            except: 
-                pass
-            log("Reading content...")
-            html = tab.content()
-            log("Closing browser...")
-            browser.close() # We don't need it anymore. 
-        # Get out of here to close the browser. 
-        loader_text("Extracting data...")
-        log("Parsing results...")
-        set_status("We're almost done...")
-        soup = BeautifulSoup(html, "html.parser")
-        items = soup.select('div[data-component-type="s-search-result"], div.s-result-item')
-        done = 0
-        for item in items: 
-            title = item.select_one('[data-cy="title-recipe"] h2 span') # Extract title
-            if title == None: 
-                continue
-            title = title.get_text(strip=True)
-            price = item.select_one('[data-cy="price-recipe"] .a-price .a-offscreen')
-            price = price.get_text(strip=True) if price else "Not available"
-            img = item.select_one('img.s-image')
-            img = img['src'] if img and img.has_attr('src') else None
-            # Try to extract ASIN for JavaScript URLs. 
-            anchor = item.select_one('[data-cy="title-recipe"] a[href]')
-            href = anchor['href'] if anchor and anchor.has_attr('href') else None
-            asin = item.get('data-asin')
-            if not asin and href:
-                m = re.search(r'/dp/([A-Z0-9]{10})|/gp/product/([A-Z0-9]{10})', href)
-                if m:
-                    asin = m.group(1) or m.group(2)
-            if asin:
-                link = urljoin(BASE_URL, f'/dp/{asin}')
-            elif href and not href.strip().lower().startswith('javascript:'):
-                link = urljoin(BASE_URL, href)
-            else:
-                link = None
-            found.append({
-                "title": title, 
-                "price": price, 
-                "image": img, 
-                "link": link,
-            })
-            done = done + 1
-            log("Parsed %s out of %s (%s) results..." % (done, len(items), (done / len(items)) * 100))
-    except (Exception, BaseException, KeyboardInterrupt) as error: 
-        root.after(0, lambda err=error: show_error(err))
-    else: 
-        log("Displaying results...")
-        root.after(0, lambda: show_results(found))
-    finally: 
-        loader_text("Search")
-        root.after(0, unblock_ui)
+def _search_amazon(text, cancel_event):
+    try:
+        found = main.search_amazon(
+            text,
+            HEADLESS=HEADLESS,
+            BASE_URL=BASE_URL,
+            log_callback=lambda message: search_events.put(("log", message)),
+            progress_callback=lambda loader, status: search_events.put(("progress", loader, status)),
+            cancel_event=cancel_event,
+        )
+    except main.SearchCancelled:
+        search_events.put(("log", "Search cancelled."))
+    except Exception as error:
+        search_events.put(("error", error))
+    else:
+        if cancel_event.is_set():
+            search_events.put(("log", "Search cancelled."))
+        else:
+            search_events.put(("results", found))
+    finally:
+        search_events.put(("finished",))
+def _process_search_events():
+    while True:
+        try:
+            event = search_events.get_nowait()
+        except queue.Empty:
+            break
+        if event[0] == "log":
+            log(event[1])
+        elif event[0] == "progress":
+            # Ignore "loader_text" to keep the button label "Cancel"
+            set_status(event[2])
+        elif event[0] == "results":
+            log("Displaying results...")
+            show_results(event[1])
+        elif event[0] == "error":
+            show_error(event[1])
+        elif event[0] == "finished":
+            loader_text("Search")
+            unblock_ui()
+    root.after(50, _process_search_events)
+def _start_search_event_polling():
+    root.after(50, _process_search_events)
 def unblock_ui(): 
+    global search_cancel_event
+    search_cancel_event = None
     search.configure(state=NORMAL)
     goSearch.configure(state=NORMAL)
 def show_error(error): 
@@ -153,23 +138,24 @@ colors = ["#000000", "#444444", "#333333", "#222222", "#ffffff", "#222222", "#33
 bright = colors[0:4]
 idx = -1
 hover_color = "#00542d"
-def hover(frame): 
+def _hover(frame): 
     try: 
         frame.configure(bg=hover_color)
     except: 
         pass
     for elem in frame.winfo_children(): 
-        try: 
-            elem.configure(bg=hover_color, cursor="hand2")
-        except: 
-            pass
-        try: 
-            elem.configure(fg="#ffffff")
-        except: 
-            pass
-        hover(elem)
+        if not isinstance(elem, ctk.CTkButton):
+            try: 
+                elem.configure(bg=hover_color, cursor="hand2")
+            except: 
+                pass
+            try: 
+                elem.configure(fg="#ffffff")
+            except: 
+                pass
+        _hover(elem)
     root.after(0, root.update) # If we were ever called from a thread. 
-def leave(frame, orig=None): 
+def _leave(frame, orig=None): 
     if orig == None: 
         color, text_color = frame.original_color
     else: 
@@ -179,15 +165,16 @@ def leave(frame, orig=None):
     except: 
         pass
     for elem in frame.winfo_children(): 
-        try: 
-            elem.configure(bg=color, cursor="")
-        except: 
-            pass
-        try: 
-            elem.configure(fg=text_color)
-        except: 
-            pass
-        leave(elem, (color, text_color)) # The children might not have ".original_color". 
+        if not isinstance(elem, ctk.CTkButton):
+            try: 
+                elem.configure(bg=color, cursor="")
+            except: 
+                pass
+            try: 
+                elem.configure(fg=text_color)
+            except: 
+                pass
+        _leave(elem, (color, text_color)) # The children might not have ".original_color". 
     root.after(0, root.update) # If we were ever called from a thread. 
 def scroll_to_top(): 
     scroll_canvas.yview_moveto(0)
@@ -198,21 +185,63 @@ def open_page(frame):
     set_status("Please wait...")
     contain = Frame(container)
     contain.pack(expand=True, fill=BOTH)
-    Label(contain, text=result["title"], font=("Segoe UI", 16, "italic"), anchor="w").pack(fill=X)
     buttons = Frame(contain)
     buttons.pack(fill=X)
-    ttk.Button(buttons, text="< Back to search results", command=lambda: show_results(last_results)).pack(side="left")
-    track = ttk.Button(buttons, text="Add this product to the tracklist")
+    ttk.Button(buttons, text="< Back to search results", command=lambda: show_results(last_results)).pack(side="left", padx=5)
+    track = ttk.Button(buttons, text="Add this product to the Tracklist")
     track.configure(command=lambda r=result: (track_untrack(r, track), open_page(frame)))
-    track.pack(side="left")
+    track.pack(side="left", padx=5)
     ttk.Button(buttons, text="Show my Tracklist", command=open_tracklist).pack(side="left")
     if result in tracklist: 
         track.configure(text="Remove from Tracklist")
     else:
         track.configure(text="Add this product to the Tracklist")
     set_status("What do you want to do with this product? ")
-    img_label = Label(contain)
-    img_label.pack(pady=5)
+    product_frm = Frame(container)
+    product_frm.pack(expand=True, fill=BOTH)
+    img_label = Label(product_frm)
+    img_label.pack(pady=5, side="left")
+    txt = scrolledtext.ScrolledText(product_frm, # ScrolledText adds a built-in scrollbar
+               highlightthickness=0,
+               relief="flat", 
+               cursor="", 
+               selectforeground="#ffffff", 
+               selectbackground="#000000",
+               foreground="#000000" if SETTINGS["THEME"] == "light" else "#ffffff",
+               background="#ffffff" if SETTINGS["THEME"] == "light" else "#000000",
+               font=("Segoe UI Light", 12), 
+               wrap="word", 
+               height=12,
+               )
+    txt.tag_configure("title", font=("Segoe UI Light", 18, "bold"))
+    txt.tag_configure("subtitle", font=("Segoe UI Light", 16, "italic"))
+    txt.tag_configure("nocolorrating", font=("Segoe UI Symbol", 14))
+    txt.tag_configure("rating", font=("Segoe UI Symbol", 14), foreground="#f5b301") # Font supporting UTF-8 stars.
+    txt.insert(END, result["title"], ("title",))
+    txt.insert(END, "\n")
+    txt.insert(END, result["subtitle"], ("subtitle",))
+    txt.insert(END, "\n\n" + result["description"] + "\n\n")
+    try:
+        rating = result["rating"]
+        txt.insert(END, "%s out of 5 " % (rating["stars"]), "nocolorrating")
+        rating_value = float(rating["stars"])
+        if not 0 <= rating_value <= 5:
+            raise ValueError("Rating must be between 0 and 5.")
+        full_stars = int(rating_value)
+        half_stars = int(rating_value - full_stars >= 0.5)
+        stars = (
+            STAR * full_stars
+            + HALFSTAR * half_stars
+            + EMPTYSTAR * (5 - full_stars - half_stars)
+        )
+        ratings_count = rating.get("ratings")
+        txt.insert(END, stars, ("rating"))
+        txt.insert(END, " %s global ratings" % (ratings_count) if ratings_count is not None else " Ratings count unavailable", "nocolorrating")
+    except:
+        stars = "Ratings unavailable"
+    txt.configure(state=DISABLED)
+    txt.pack(fill=X, side="left")
+    txt.see("0.0")
     pthread = threading.Thread(target=preview_render, args=(result["image"], img_label, False, False), daemon=True)
     pthread.start()
     if SETTINGS["THEME"] == "dark": 
@@ -232,13 +261,14 @@ def show_results(found, protected=None, callback=None):
     global color
     global last_results
     global idx
-    if protected == None: # Normal search. 
+    if protected == None: # Normal search
         last_results = found
     set_status("Search results: ")
     for elem in container.winfo_children(): 
         if elem != protected: 
             elem.destroy()
     done = 0
+    frms = []
     for result in found: 
         idx = idx + 1
         try: 
@@ -248,8 +278,8 @@ def show_results(found, protected=None, callback=None):
             color = colors[idx]
         text_color = "#ffffff" if color in bright else "#000000"
         frame = Frame(container, bg=color)
-        frame.bind("<Enter>", lambda evt, frm=frame: hover(frm))
-        frame.bind("<Leave>", lambda evt, frm=frame: leave(frm))
+        frame.bind("<Enter>", lambda evt, frm=frame: _hover(frm))
+        frame.bind("<Leave>", lambda evt, frm=frame: _leave(frm))
         frame.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
         frame.result = result
         frame.original_color = (color, text_color)
@@ -262,6 +292,10 @@ def show_results(found, protected=None, callback=None):
         title_label = Label(text, text=title, font=("Calibri", 16), bg=color, fg=text_color, anchor="w")
         title_label.pack(fill=X)
         title_label.full_title = full_title
+        subtitle_label = Label(text, text=result["subtitle"], font=("Calibri", 14, "italic"), bg=color, fg=text_color, anchor="w")
+        subtitle_label.pack(fill=X)
+        desc_lbl = Label(text, text=trim(result["description"], 120), font=("Calibri", 11), bg=color, fg=text_color, anchor="w")
+        desc_lbl.pack(fill=X)
         if not str(result["price"]).lower().startswith("not"): # Starts with "not" -> Probably "Not available", if it doesn't then it's the price. 
             if "$" in str(result["price"]) or "€" in str(result["price"]) or "EUR" in str(result["price"]): 
                 price_text = str(result["price"]) # Keep as is
@@ -282,19 +316,30 @@ def show_results(found, protected=None, callback=None):
         title_label.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
         icon_label.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
         price_label.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
+        subtitle_label.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
+        desc_lbl.bind("<Button-1>", lambda evt, frm=frame: open_page(frm))
         if callback != None: 
             callback_frame = Frame(text)
             callback_frame.pack(fill=X)
             callback(callback_frame, result)
-            leave(frame)
+            _leave(frame)
         done = done + 1
+        frms.append(frame)
     root.after(440, update_trim)
     if SETTINGS["THEME"] == "dark": 
         dark_mode(root)
+        for frm in frms:
+            root.update()
+            _hover(frm)
+            root.update()
+            _leave(frm)
+
 def update_trim(evt=None): 
     """Adjusts trimming based on widget size. """
     f = tk_font.Font(family="Calibri", size=16)
     for frame in container.winfo_children():
+        if not isinstance(frame, Label) and not isinstance(frame, ctk.CTkLabel):
+            continue
         children = frame.winfo_children()
         if len(children) < 2:
             continue
@@ -316,7 +361,7 @@ def trim(string: str = "String to trim", chars: int = 13):
        If the string to trim's length is less that chars - 3, the string is returned as is. 
     """
     if len(string) <= chars - 3: 
-        return string # It fits, so no need to trim! 
+        return string # If it fits, no need to trim
     return string[0:chars-3] + "..." # -3 because len("...") is 3. 
 img_cache = []
 def preview_render(preview: str, target: Label, resize: bool = True, use_cache: bool = True): 
@@ -347,7 +392,7 @@ def set_image(image, target, url=None):
     try: 
         target.configure(image=image)
     except: 
-        pass # Last results may still be downloading, and user has clicked on a product, so everything got destroyed. 
+        pass # Last results may still be downloading, and user has clicked on a product, so everything got destroyed but the image is cached anyways. 
     root.update()
 def update_tracklist(): 
     elems = len(tracklist)
@@ -356,10 +401,24 @@ def update_tracklist():
         add = ""
     tracklist_counter.set("%s element%s in the Tracklist" % (elems, add))
 def _search_key(evt):
-    if search["state"] == "disabled": # Don't search if currently searching
+    if search.cget("state") == "disabled": # Don't search if currently searching
         return
     if evt.keysym == "Return":
         search_products()
+def _mousewheel_scroll(evt):
+    widget = evt.widget
+    while widget is not None and widget is not scroll_canvas:
+        widget = getattr(widget, "master", None)
+    if widget is None:
+        return
+
+    number = getattr(evt, "num", None)
+    delta = 120 if number == 4 else -120 if number == 5 else getattr(evt, "delta", 0)
+    if delta == 0:
+        return "break"
+    lines = min(4, max(1, abs(delta) // 120))
+    scroll_canvas.yview_scroll(-lines if delta > 0 else lines, "units")
+    return "break"
 def show_widgets(): 
     """Adds widgets to the empty window. """
     global search
@@ -375,7 +434,10 @@ def show_widgets():
     global text_statusLabel
     global status_bar
     global status_label
-    search = ttk.Entry(top, width=100)
+    if SETTINGS["style"] == "ctk":
+        search = ctk.CTkEntry(top, width=100)
+    else:
+        search = ttk.Entry(top, width=100)
     search.grid(row=0, column=0, sticky="ew")
     search.bind("<KeyPress>", _search_key)
     search_text = StringVar(root, value="Search")
@@ -391,6 +453,9 @@ def show_widgets():
     tracklist_frame.grid(row=0, column=2, sticky="e")
     top.grid_columnconfigure(0, weight=1)
     scroll_canvas = Canvas(center, highlightthickness=0)
+    scroll_canvas.bind_all("<MouseWheel>", _mousewheel_scroll)
+    scroll_canvas.bind_all("<Button-4>", _mousewheel_scroll)
+    scroll_canvas.bind_all("<Button-5>", _mousewheel_scroll)
     scroll_canvas.pack(expand=True, fill=BOTH)
     canvas_frame = Frame(scroll_canvas)
     scroll_canvas.create_window(0, 0, window=canvas_frame, anchor="nw", tags="inner_window")
@@ -417,7 +482,62 @@ def show_widgets():
     status_bar = StringVar(root, value="Search for products with the search bar. ")
     status_label = Label(bottom, anchor="w", textvariable=status_bar)
     status_label.pack(side=LEFT, fill=X)
+    settings_btn = ttk.Button(bottom, text="Settings", command=open_settings)
+    settings_btn.pack(side=RIGHT)
     update_tracklist()
+def open_settings():
+    for elem in container.winfo_children(): 
+        elem.destroy()
+    set_status("Settings")
+    theme_group = LabelFrame(container, text="Theme settings")
+    Label(theme_group, text="Remove the theme file to apply a new theme: ").pack(side=LEFT)
+    ttk.Button(theme_group, text="Choose a new theme", command=reset_theme).pack(side=LEFT)
+    theme_group.pack()
+    help_group = LabelFrame(container, text="Help")
+    Label(help_group, text="Learn how to use PriceScraper: ").pack(side=LEFT)
+    ttk.Button(help_group, text="Learn >>", command=lambda: open_wizard(root, close_wizard)).pack(side=LEFT)
+    help_group.pack()
+def close_wizard():
+    global top
+    global center
+    global bottom
+    for elem in root.winfo_children(): 
+        elem.destroy()
+        
+    top = Frame(root)
+    center = Frame(root)
+    bottom = Frame(root)
+
+    top.pack(fill=X)
+    center.pack(expand=True, fill=BOTH)
+    bottom.pack(fill=X)
+
+    show_widgets()
+def reset_theme(): 
+    global SETTINGS
+    global top
+    global center
+    global bottom
+    import importlib
+
+    importlib.reload(ttk) # It reloads ttk to overwrite changes made by "ctk2tk"
+    try: 
+        os.remove(SETTINGS_FILE) # No settings file -> Will ask for settings on restart
+    except:
+        pass # Maybe not there
+    for elem in root.winfo_children():
+        elem.destroy()
+    SETTINGS = {} # If can't load settings, and there are no settings, it will ask the user for a theme. 
+    load_all_settings() # Will see no settings, and will ask the user. 
+    top = Frame(root)
+    center = Frame(root)
+    bottom = Frame(root)
+    top.pack(fill=X)
+    center.pack(expand=True, fill=BOTH)
+    bottom.pack(fill=X)
+    show_widgets()
+    messagebox.showinfo("Restart PriceScraper", "PriceScraper will automatically close. Please relaunch it manually to see the chosen theme. ")
+    sys.exit()
 def set_status(status): 
     text_status.set(status)
 def clear(): 
@@ -425,6 +545,8 @@ def clear():
     for elem in canvas_frame.winfo_children(): 
         elem.destroy()
     root.update()
+def _all_items_tracked():
+    return bool(tracklist) and len(tracklist) == len(current) and all(item in current for item in tracklist)
 def open_tracklist(): 
     """Shows the current tracking items. """
     for elem in container.winfo_children(): 
@@ -433,22 +555,25 @@ def open_tracklist():
     Label(cont, text="The Tracklist tracks the prices of the added products and notifies you when their price gets below a ceiling. ").pack()
     buttons = Frame(cont)
     buttons.pack(fill=X)
-    ttk.Button(buttons, text="< Show results from my last search", command=lambda: show_results(last_results)).pack(side="left")
-    ttk.Button(buttons, text="Logged prices >").pack(side="left")
+    ttk.Button(buttons, text="< Show results from my last search", command=lambda: show_results(last_results)).pack(side="left", padx=5)
+    ttk.Button(buttons, text="Price history >").pack(side="left", padx=5)
     te = ttk.Button(buttons, text="Track everything")
-    te.pack(side="left")
-    if tracklist == current: # Everything is tracked. 
-        te.configure(text="Stop tracking everything")
-    elif len(current) >= 1 and len(current) < len(tracklist): 
-        # Calculate percentage of tracked items as an integer. Guard against division by zero.
-        if len(tracklist) == 0:
-            percent = 0
-        else:
-            percent = int(len(current) * 100 / len(tracklist))
-        te.configure(text="%s/%s (%s%%) being tracked. Track everything" % (len(current), len(tracklist), percent))
-    else: 
-        te.configure(text="Start tracking everything")
-    te.configure(command=lambda: track_all(te))
+    te.pack(side="left", padx=5)
+    if tracklist != [] or current != []:
+        if _all_items_tracked():
+            te.configure(text="Stop tracking everything")
+        elif len(current) >= 1 and len(current) < len(tracklist): 
+            # Calculate percentage of tracked items as an integer. Guard against division by zero.
+            if len(tracklist) == 0:
+                percent = 0
+            else:
+                percent = int(len(current) * 100 / len(tracklist))
+            te.configure(text="%s/%s (%s%%) being tracked. Track everything" % (len(current), len(tracklist), percent))
+        else: 
+            te.configure(text="Start tracking everything")
+        te.configure(command=lambda: track_all(te))
+    else:
+        te.configure(state=DISABLED)
     cont.pack(fill=X)
     if tracklist == []: # Empty!
         set_status("Your Tracklist is empty. \n Search products, click on them, \n add them to the Tracklist and come back here. ")
@@ -458,20 +583,41 @@ def open_tracklist():
     if SETTINGS["THEME"] == "dark": 
         dark_mode(root)
     scroll_to_top()
+def _parse_price(value):
+    """Convert a displayed price to a number, or return None if unavailable."""
+    price = str(value).replace("\xa0", " ").strip()
+    if not price or price.lower().startswith("not"):
+        return None
+
+    price = "".join(char for char in price if char.isdigit() or char in ".,-")
+    if not any(char.isdigit() for char in price):
+        return None
+
+    if "," in price and (price.rfind(",") > price.rfind(".") or "." not in price):
+        if len(price) - price.rfind(",") <= 3:
+            price = price.replace(".", "").replace(",", ".")
+        else:
+            price = price.replace(",", "")
+    else:
+        price = price.replace(",", "")
+
+    try:
+        return float(price)
+    except ValueError:
+        return None
 def track_all(button): 
-    if tracklist == current: # Everything being tracked. 
+    if _all_items_tracked():
         for item in tracklist: 
-            start_track(button, item)
+            start_tracking(button, item)
     else: 
         for item in tracklist: 
             if item not in current: 
-                start_track(button, item)
+                start_tracking(button, item)
     open_tracklist()
 def choose_times(frame, result): 
-    Label(frame, text="Choose verification interval for this product: ", anchor="w").pack(fill=X)
-    frm = Frame(frame)
-    frm.pack(fill=X)
-    Label(frm, text="Interval in hours to wait between price checks: ").grid(row=0, column=0)
+    interval_frm = Frame(frame)
+    interval_frm.pack(fill=X)
+    Label(interval_frm, text="Interval in hours to wait between price checks: ").grid(row=0, column=0)
     state = NORMAL
     if result in current: 
         state = DISABLED # Running, so no changes allowed. 
@@ -480,28 +626,76 @@ def choose_times(frame, result):
         check_interval.set(result["interval"])
     else:
         check_interval.set(6) # Check twice per day. That should be enough. 
-    spin = ttk.Spinbox(frm, state=state, textvariable=check_interval, from_=1, to=72, increment=1)
+    spin = ttk.Spinbox(interval_frm, state=state, textvariable=check_interval, from_=1, to=72, increment=1)
     spin.grid(row=0, column=1)
     result["interval"] = check_interval.get()
+
+    ceiling_frame = Frame(frame)
+    ceiling_frame.pack(fill=X)
+    Label(ceiling_frame, text="Price ceiling (to be notified if price is the following or lower): ").grid(row=0, column=0)
+    state = NORMAL
+    if result in current: 
+        state = DISABLED # Running, so no changes allowed. 
+    ceiling = result.get("ceiling")
+    if ceiling is None:
+        ceiling = _parse_price(result.get("price", ""))
+        if ceiling is not None and ceiling - 5 > 0:
+            ceiling -= 5
+    else:
+        ceiling = _parse_price(ceiling)
+    if ceiling == None:
+        ceiling = ""
+    ceiling_value = StringVar(root, value=str(ceiling))
+    ceiling_spin = ttk.Spinbox(
+        ceiling_frame,
+        state=state,
+        textvariable=ceiling_value,
+        from_=1,
+        to=1000000,
+        increment=0.01,
+        format="%.2f",
+    )
+    ceiling_spin.grid(row=0, column=1)
+    if ceiling != "" and result.get("ceiling") is None:
+        result["ceiling"] = ceiling
+
     b = ttk.Button(frame, text="Start tracking for this item")
-    b.configure(command=lambda: (_update_interval(result, check_interval), start_track(b, result), open_tracklist()))
+    b.configure(command=lambda: (
+        _update_interval(result, check_interval),
+        _update_interval(result, ceiling_value, "ceiling"),
+        start_tracking(b, result),
+        open_tracklist(),
+    ))
     check_interval.trace_add("write", lambda *args, res=result, ci=check_interval: _update_interval(res, ci))
+    ceiling_value.trace_add("write", lambda *args, res=result, cv=ceiling_value: _update_interval(res, cv, "ceiling"))
     b.pack(anchor="w")
     b.result = result
     if result in current: 
         b.configure(text="Stop tracking")
     else: 
         b.configure(text="Start tracking")
+    remove_fromTracklist = ttk.Button(frame, text="Remove from Tracklist", command=lambda r=result: remove_itemFromTracklist(r))
+    remove_fromTracklist.pack(anchor="w")
+def remove_itemFromTracklist(result):
+    if messagebox.askyesno("Remove from Tracklist", "Are you sure you want to remove \"%s\" from the Tracklist?" % (result["title"])):
+        if result in current:
+            current.remove(result)
+        if result in tracklist:
+            tracklist.remove(result)
+        update_tracklist()
+        open_tracklist()
 def _update_interval(result, check_interval, value: str = "interval"):
     try:
-        if check_interval.get() < 1:
-            check_interval.set(1) # Minimum interval is 1 hour. 
-        if result[value] != check_interval.get(): # Only update if what the user wrote is different than the previously wrote value. 
-            result[value] = check_interval.get()
-            print("Successfully updated interval for \"%s\" to %s" % (result["title"], result["interval"]))
-    except:
-        pass # Probably cleared the spinbox. 
-def start_track(btn, result): 
+        new_value = float(check_interval.get()) if value == "ceiling" else int(check_interval.get())
+        if new_value < 1:
+            new_value = 1
+            check_interval.set(new_value)
+        if result.get(value) != new_value:
+            result[value] = new_value
+            print("Successfully updated %s for \"%s\" to %s" % (value, result["title"], new_value))
+    except (TclError, ValueError, TypeError):
+        pass # The spinbox may be temporarily empty while the user edits it.
+def start_tracking(btn, result): 
     if result in current: 
         current.remove(result)
         btn.configure(text="This item is no longer tracked. Track it again")
@@ -572,12 +766,14 @@ def load_all_settings():
             pass
         SETTINGS["style"] = style
         save_settings()
-    if SETTINGS["style"] == "ctk" and SETTINGS["THEME"] == "dark": 
-        ctk.set_appearance_mode("dark") 
+    if SETTINGS.get("style") == "ctk":
+        ctk2tk()
+        ctk.set_appearance_mode(SETTINGS["THEME"])
+        ctk.set_default_color_theme(SETTINGS.get("theme_color", "blue"))
 def dark_mode(what): 
     """Makes the entire window in dark mode. """
     for elem in what.winfo_children(): 
-        if SETTINGS["style"] == "ctk": 
+        if SETTINGS["style"] == "ctk" and not isinstance(elem, ctk.CTkButton): 
             try: 
                 elem.configure(fg_color="#444444", bg_color="#444444")
             except: 
@@ -586,7 +782,9 @@ def dark_mode(what):
                 elem.configure(text_color="#ffffff")
             except: 
                 pass
-        # Even in ctk mode, there are still non ctk frames. 
+        # Even in ctk mode, there are still non-ctk frames. 
+        if isinstance(elem, ctk.CTkButton): 
+            continue
         try: 
             elem.configure(bg="#222222")
         except: 
@@ -602,9 +800,7 @@ def dark_mode(what):
 def ctk2tk():
     """Wrapper to replace ttk functions to ctk ones, so ttk.Button is ctk.CTkButton"""
     global Label
-    global Entry
     ttk.Button = ctk.CTkButton
-    Entry = ctk.CTkEntry
     ttk.Combobox = ctk.CTkComboBox
 current = []
 root = Tk()
@@ -622,4 +818,5 @@ if SETTINGS.get("THEME") == "dark":
 show_widgets()
 if SETTINGS.get("THEME") == "dark": 
     dark_mode(root)
+_start_search_event_polling()
 root.mainloop()
